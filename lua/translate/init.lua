@@ -259,14 +259,59 @@ function M.translate_word()
   M.translate(word)
 end
 
---- Translate the current line.
+-- Keep ordinary comments and Rust/Zig documentation comments separate.
+local function comment(line)
+  return line:match("^%s*(//[/!]?)%s*(.-)%s*$")
+end
+
+local function continues(body)
+  return body ~= "" and not body:match("^[-*+]%s")
+    and not body:match("^%d+[.)]%s") and not body:match("^```")
+end
+
+local function selection_text(lines)
+  local out, previous, fenced = {}, nil, nil
+  for _, line in ipairs(lines) do
+    local marker, body = comment(line)
+    if marker ~= fenced then fenced = nil end
+    if marker and body:match("^```") then
+      fenced = not fenced and marker or nil
+    end
+    if not fenced and marker and marker == previous and continues(body) then
+      out[#out] = out[#out] .. " " .. body
+    else
+      out[#out + 1] = body or line
+    end
+    previous = body and body ~= "" and not body:match("^```") and marker or nil
+  end
+  return table.concat(out, "\n")
+end
+
+--- Translate the current line or its surrounding comment paragraph.
 function M.translate_line()
   local line = vim.api.nvim_get_current_line()
   if vim.trim(line) == "" then
     vim.notify("translate.nvim: Current line is empty", vim.log.levels.WARN)
     return
   end
-  M.translate(line)
+  local marker, body = comment(line)
+  if not marker or body == "" or body:match("^```") then
+    return M.translate(line)
+  end
+
+  local first = vim.fn.line(".")
+  local last = first
+  while first > 1 and continues(body) do
+    local prefix, above = comment(vim.fn.getline(first - 1))
+    if prefix ~= marker or above == "" or above:match("^```") then break end
+    first, body = first - 1, above
+  end
+  while true do
+    local prefix, below = comment(vim.fn.getline(last + 1))
+    if prefix ~= marker or not continues(below) then break end
+    last = last + 1
+  end
+  M.translate(selection_text(vim.fn.getline(first, last)))
 end
 
 --- Translate the current or last Visual mode selection.
@@ -285,7 +330,7 @@ function M.translate_visual()
     lines = vim.fn.getregion(vim.fn.getpos("'<"), vim.fn.getpos("'>"), { type = visual_mode })
   end
 
-  local text = table.concat(lines, "\n")
+  local text = selection_text(lines)
   if vim.trim(text) == "" then
     vim.notify("translate.nvim: Visual selection is empty", vim.log.levels.WARN)
     return
